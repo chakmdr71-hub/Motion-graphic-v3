@@ -14,7 +14,7 @@ from timeline import CAPS, CAP_END, DUR, FPS, H, SHOTS, W, caption_chars
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCALE = float(sys.argv[1]) if len(sys.argv) > 1 else 1.0
-OUT = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "renders")
+OUT = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else os.path.join(ROOT, "renders")
 RW, RH = int(W * SCALE) // 2 * 2, int(H * SCALE) // 2 * 2
 NFR = int(round(DUR * FPS))
 FONT = "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"
