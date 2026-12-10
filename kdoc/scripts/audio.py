@@ -5,6 +5,7 @@ from scipy.signal import lfilter, fftconvolve, butter, sosfilt
 sys.path.insert(0, "/home/user/Motion-graphic-v3/kdoc/scripts")
 from shots import SHOTS, SRC, U
 from timeline import TEXTS
+from score import score
 
 SR = 48000
 TOTAL = 72.0
@@ -277,18 +278,27 @@ if __name__ == "__main__":
     vo = load_vo()
     vo_rms = np.sqrt((vo[np.abs(vo).max(1) > 1e-4] ** 2).mean())
     print("VO rms dBFS", 20 * np.log10(vo_rms))
-    m = music(); s = sfx_track(); a = clip_amb()
+    vo = vo * db(2.0)  # voiceover +2 dB (level only)
+    m = score(N); s = sfx_track(); a = clip_amb()
     # sidechain ducking from VO envelope
     e = np.abs(vo).max(1)
     e = lfilter([1 - math.exp(-1 / (0.15 * SR))], [1, -math.exp(-1 / (0.15 * SR))], e)
     e = np.clip(e / (np.percentile(e[e > 1e-4], 90) + 1e-9), 0, 1)
-    duck = 1 - 0.5 * e
-    def norm(x, rel_db):
-        r = np.sqrt((x ** 2).mean()) + 1e-9
-        return x / r * vo_rms * db(rel_db)
-    m = norm(m, -6) * duck[:, None]
-    s = norm(s, -12)
-    a = norm(a, -16) * (1 - 0.35 * e)[:, None]
+    duck = 1 - 0.40 * e
+    import tempfile, re
+    def lufs(x):
+        p = tempfile.mktemp(suffix=".wav")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "f64le", "-ar", str(SR), "-ac", "2", "-i", "-", p],
+                       input=np.ascontiguousarray(x, np.float64).tobytes(), check=True)
+        o = subprocess.run(["ffmpeg", "-hide_banner", "-i", p, "-af", "ebur128", "-f", "null", "-"], capture_output=True, text=True).stderr
+        return float(re.findall(r"I:\s+(-?[0-9.]+) LUFS", o)[-1])
+    L_vo = lufs(vo)
+    def norm(x, rel):
+        return x * db(L_vo + rel - lufs(x))
+    m = norm(m, -7.0) * duck[:, None]   # score 9 LU under VO, ducked further under speech
+    s = norm(s, -12.0)
+    a = norm(a, -17.0) * (1 - 0.35 * e)[:, None]
+    print("VO LUFS", L_vo)
     mix = vo + m + s + a
     # gentle limiter
     pk = np.abs(mix).max()

@@ -12,6 +12,75 @@ from timeline import TEXTS
 W, H, FPS = 1080, 1920, 30
 TOTAL = 72.0
 
+# ------------------------------------------------------------------ watermark removal
+# 'Veo' text (all clips) + 4-point sparkle (some clips): masked and inpainted
+# on every decoded frame, before camera moves, so framing is preserved.
+# 'Veo' text: inpainted with its exact mask (bottom-right, all clips).
+# Sparkle star: tracked per frame (template match around last position; it drifts
+# with the scene in some clips) and inpainted with a star-shaped mask.
+_MD = "/home/user/Motion-graphic-v3/kdoc/assets/masks/"
+VEO_M = cv2.dilate((cv2.imread(_MD + "veo_720.png", 0) > 0).astype(np.uint8), np.ones((3, 3), np.uint8), iterations=1)
+STAR_TPL = np.load(_MD + "star_tpl.npy")
+STAR_CLIPS = {"darktunnel", "pipecut", "sewermerge", "plantreveal", "grit", "bubbles", "uv", "lab",
+              "weir", "sludgetanks", "papercut", "goldenriver", "clarifier"}
+_t = np.linspace(0, 2 * np.pi, 240)
+def _star_patch(r=27, pad=6):
+    n = 2 * (r + pad) + 1; m = np.zeros((n, n), np.uint8)
+    pts = np.stack([r + pad + r * np.cos(_t) ** 3, r + pad + r * np.sin(_t) ** 3], 1).astype(np.int32)
+    cv2.fillPoly(m, [pts], 1); return cv2.dilate(m, np.ones((3, 3), np.uint8), iterations=3)
+STAR_P = _star_patch()
+def _hpf(x): return x - cv2.GaussianBlur(x, (0, 0), 5)
+def _inpaint_at(img, mask_full, pad=24, regrain=False):
+    ys, xs = np.where(mask_full)
+    y0, y1 = max(0, ys.min() - pad), min(img.shape[0], ys.max() + pad); x0, x1 = max(0, xs.min() - pad), min(img.shape[1], xs.max() + pad)
+    sub = cv2.inpaint(np.ascontiguousarray(img[y0:y1, x0:x1]), mask_full[y0:y1, x0:x1], 7, cv2.INPAINT_TELEA).astype(np.float32)
+    if regrain:
+        # borrow fine texture from a neighbouring patch (left, else above) so the fill isn't smooth
+        h, w = y1 - y0, x1 - x0
+        dx = -w if x0 - w >= 0 else w
+        donor = img[y0:y1, x0 + dx:x1 + dx].astype(np.float32) if 0 <= x0 + dx and x1 + dx <= img.shape[1] else img[max(0, y0 - h):y0, x0:x1].astype(np.float32)
+        if donor.shape == sub.shape:
+            hpd = donor - cv2.GaussianBlur(donor, (0, 0), 2.0)
+            fm = cv2.GaussianBlur(mask_full[y0:y1, x0:x1].astype(np.float32), (0, 0), 2.0)[..., None]
+            sub = sub + hpd * fm * 0.9
+    img[y0:y1, x0:x1] = np.clip(sub, 0, 255).astype(np.uint8)
+def clean_watermarks(fr_src, key):
+    out = fr_src.copy()
+    cx, cy, vx, vy = 600.0, 1160.0, 0.0, 0.0
+    for k in range(len(out)):
+        f = out[k]
+        if key in STAR_CLIPS:
+            px, py = cx + vx, cy + vy  # predicted
+            g = f.mean(2).astype(np.float32)
+            x0, y0 = max(0, int(px - 70)), max(0, int(py - 70))
+            raw_reg = g[y0:min(1280, y0 + 140), x0:min(720, x0 + 140)]
+            nx, ny = px, py; found = False
+            if raw_reg.shape[0] > 70 and raw_reg.shape[1] > 70:
+                reg = _hpf(raw_reg)
+                r = cv2.matchTemplate(reg, STAR_TPL, cv2.TM_CCOEFF_NORMED)
+                _, mx, _, loc = cv2.minMaxLoc(r)
+                mx_, my_ = x0 + loc[0] + 30, y0 + loc[1] + 30
+                d = math.hypot(mx_ - px, my_ - py)
+                if (mx > 0.32 and d < 25) or (mx > 0.18 and d < 6):
+                    nx, ny = mx_, my_; found = True
+            if found: vx, vy = 0.8 * vx + 0.2 * (nx - cx), 0.8 * vy + 0.2 * (ny - cy)
+            else: vx, vy = vx * 0.97, vy * 0.97
+            cx, cy = nx, ny
+            if cy < 1300 and cx < 760:
+                m = np.zeros((1280, 720), np.uint8)
+                h = STAR_P.shape[0] // 2
+                ya, xa = int(round(cy)) - h, int(round(cx)) - h
+                ys0, xs0 = max(0, ya), max(0, xa); ys1, xs1 = min(1280, ya + STAR_P.shape[0]), min(720, xa + STAR_P.shape[1])
+                if ys1 > ys0 and xs1 > xs0:
+                    m[ys0:ys1, xs0:xs1] = STAR_P[ys0 - ya:ys1 - ya, xs0 - xa:xs1 - xa]
+                    _inpaint_at(f, m, regrain=True)
+        _inpaint_at(f, VEO_M, regrain=True)
+    return out
+def upscale(f):
+    big = cv2.resize(f, (W, H), interpolation=cv2.INTER_LANCZOS4)
+    blur = cv2.GaussianBlur(big, (0, 0), 1.2)
+    return cv2.addWeighted(big, 1.5, blur, -0.5, 0)
+
 # ------------------------------------------------------------------ footage
 _cache = {}
 def load_shot(i):
@@ -21,10 +90,11 @@ def load_shot(i):
     a, b, key, t0, cam, tr = SHOTS[i]
     d = b - a + 0.2
     cmd = ["ffmpeg", "-v", "error", "-ss", f"{t0:.3f}", "-i", U + SRC[key], "-t", f"{d:.3f}",
-           "-vf", f"fps={FPS},scale={W}:{H}:flags=lanczos,unsharp=5:5:0.55:5:5:0.0",
-           "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+           "-vf", f"fps={FPS}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
     raw = subprocess.run(cmd, capture_output=True, check=True).stdout
-    fr = np.frombuffer(raw, np.uint8).reshape(-1, H, W, 3)
+    fr = np.frombuffer(raw, np.uint8).reshape(-1, 1280, 720, 3)
+    fr = clean_watermarks(fr, key)
+    fr = np.stack([upscale(f) for f in fr])
     _cache[i] = fr
     return fr
 
