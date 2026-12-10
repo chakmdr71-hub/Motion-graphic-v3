@@ -218,7 +218,7 @@ class TextEvent:
         return shake
 
 
-def day_counter(frame, t, t0=0.25, t1=4.4):
+def day_counter(frame, t, t0=0.25, t1=3.0):
     """Date animation: calendar card counting days 001 -> 365."""
     if not (t0 <= t < t1): return
     u, r = t - t0, t1 - t

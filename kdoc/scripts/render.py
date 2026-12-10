@@ -62,7 +62,7 @@ def grade(img, fidx, footage=True):
         sh = (1 - lum / 255) ** 2; hi = (lum / 255) ** 2
         f = f + sh * np.array([-6, 4, 10], np.float32) + hi * np.array([10, 4, -8], np.float32)
     f = f * VIG
-    f = f + GRAIN[fidx % 6] * 5.0
+    f = f + GRAIN[fidx % 6] * 3.5
     return f
 
 # ------------------------------------------------------------------ transitions
@@ -149,7 +149,7 @@ if __name__ == "__main__":
     ow, oh = int(W * scale) // 2 * 2, int(H * scale) // 2 * 2
     enc = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{ow}x{oh}",
                             "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", "slow" if scale == 1 else "veryfast",
-                            "-crf", "16" if scale == 1 else "24", "-pix_fmt", "yuv420p", out], stdin=subprocess.PIPE)
+                            "-crf", "18" if scale == 1 else "24", "-maxrate", "12M", "-bufsize", "24M", "-pix_fmt", "yuv420p", out], stdin=subprocess.PIPE)
     n0, n1 = int(ts * FPS), int(te * FPS)
     for n in range(n0, n1):
         fr = render_frame(n)
