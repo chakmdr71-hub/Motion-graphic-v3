@@ -2,3 +2,4 @@ cache/
 renders/*.mp4
 sound/*.wav
 previews/*.mp4
+renders/*.log
